@@ -135,5 +135,7 @@ Flask is used as a bridge between the Java frontend and Python AI backend. Java 
 ## Author
 
 **Himanshu Singh**
+
 B.Tech CSE AIML
+
 DIT University
