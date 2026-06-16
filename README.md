@@ -1,4 +1,4 @@
-# AI-Powered Fog & Smoke Detection System
+# AI-Powered Fog & Smoke Classification System
 
 ## Overview
 
