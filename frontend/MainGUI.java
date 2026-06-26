@@ -454,43 +454,44 @@ public class MainGUI extends JFrame {
     }
 
     private void checkBackendAsync() {
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                boolean ready = APIClient.isBackendReady();
-                if (ready) {
-                    SwingUtilities.invokeLater(() -> frameCounterLbl.setText("ONLINE"));
-                    log("info", "Backend ready ✓");
-                } else {
-                    log("info", "Starting Python backend automatically...");
-                    try {
-                        ProcessBuilder processBuilder = new ProcessBuilder(
-                            "bash", "-c", "source venv/bin/activate && python3 app.py"
-                        );
-                        processBuilder.directory(new File("../backend"));
-                        processBuilder.start();
-                        
-                        for (int attempt = 0; attempt < 15; attempt++) {
-                            Thread.sleep(1000);
-                            if (APIClient.isBackendReady()) {
-                                SwingUtilities.invokeLater(() -> frameCounterLbl.setText("ONLINE"));
-                                log("info", "Backend started successfully! ✓");
-                                return;
-                            }
+        new Thread(() -> {
+            boolean ready = APIClient.isBackendReady();
+            if (ready) {
+                SwingUtilities.invokeLater(() -> frameCounterLbl.setText("ONLINE"));
+                log("info", "Backend ready ✓");
+            } else {
+                log("info", "Starting Python backend automatically...");
+                try {
+                    // Use absolute path — works from any directory
+                    String home = System.getProperty("user.home");
+                    File backendDir = new File(home + "/fog_smoke_detector/backend");
+                    String python  = backendDir.getAbsolutePath() + "/venv/bin/python3";
+                    String appPy   = backendDir.getAbsolutePath() + "/app.py";
+
+                    ProcessBuilder pb = new ProcessBuilder(python, appPy);
+                    pb.directory(backendDir);
+                    pb.start();
+
+                    for (int attempt = 0; attempt < 20; attempt++) {
+                        Thread.sleep(1000);
+                        if (APIClient.isBackendReady()) {
+                            SwingUtilities.invokeLater(() -> frameCounterLbl.setText("ONLINE"));
+                            log("info", "Backend started successfully! ✓");
+                            return;
                         }
-                        throw new Exception("Backend startup timeout exceeded.");
-                    } catch (Exception ex) {
-                        log("error", "Failed to start backend automatically.");
-                        SwingUtilities.invokeLater(() -> {
-                            frameCounterLbl.setText("OFFLINE");
-                            JOptionPane.showMessageDialog(
-                                MainGUI.this,
-                                "The Python backend could not be started automatically.\n\n"
-                                + "Please start it manually:\n  cd backend && python3 app.py",
-                                "Backend Offline", JOptionPane.WARNING_MESSAGE
-                            );
-                        });
                     }
+                    throw new Exception("Backend startup timeout.");
+                } catch (Exception ex) {
+                    log("error", "Could not auto-start backend: " + ex.getMessage());
+                    SwingUtilities.invokeLater(() -> {
+                        frameCounterLbl.setText("OFFLINE");
+                        JOptionPane.showMessageDialog(MainGUI.this,
+                            "Backend could not start automatically.\n\nRun manually in terminal:\n"
+                            + "  cd ~/fog_smoke_detector/backend\n"
+                            + "  source venv/bin/activate\n"
+                            + "  python3 app.py",
+                            "Backend Offline", JOptionPane.WARNING_MESSAGE);
+                    });
                 }
             }
         }, "BackendHandshakeCheck").start();
@@ -694,7 +695,7 @@ public class MainGUI extends JFrame {
         private String predictionLabel = "idle";
         private double confidenceScore = 0.0;
         private float pulseTheta = 0.0f;
-        private boolean activePulse = false;
+        private boolean activePulse = true;  // always animate radar
         private Timer pulseTimer;
 
         StatusWidget() {
@@ -714,7 +715,7 @@ public class MainGUI extends JFrame {
         void setIdle() {
             predictionLabel = "idle";
             confidenceScore = 0.0;
-            activePulse = false;
+            activePulse = true; 
             repaint();
         }
 
@@ -741,17 +742,45 @@ public class MainGUI extends JFrame {
 
         String getIconGlyph() {
             switch (predictionLabel) {
-                case "fog":
-                    return "🌫";
-                case "smoke":
-                    return "💨";
-                case "fire":
-                    return "🔥";
-                case "clear weather":
-                    return "✅";
-                default:
-                    return "⬜";
+                case "fog":           return "🌫";
+                case "smoke":         return "💨";
+                case "fire":          return "🔥";
+                case "clear weather": return "✅";
+                default:              return null;  // drawn as vector radar
             }
+        }
+
+        /** Draws an animated radar/scanner icon using pure Java2D */
+        private void drawRadarIcon(Graphics2D g2, int cx, int cy, int r, Color col) {
+            // Outer ring
+            g2.setColor(new Color(col.getRed(), col.getGreen(), col.getBlue(), 80));
+            g2.setStroke(new BasicStroke(1.6f));
+            g2.drawOval(cx - r, cy - r, r * 2, r * 2);
+            // Mid ring
+            g2.setColor(new Color(col.getRed(), col.getGreen(), col.getBlue(), 130));
+            g2.setStroke(new BasicStroke(1.4f));
+            int r2 = r * 6 / 10;
+            g2.drawOval(cx - r2, cy - r2, r2 * 2, r2 * 2);
+            // Crosshairs
+            g2.setColor(new Color(col.getRed(), col.getGreen(), col.getBlue(), 80));
+            g2.setStroke(new BasicStroke(1.0f));
+            g2.drawLine(cx - r - 3, cy, cx + r + 3, cy);
+            g2.drawLine(cx, cy - r - 3, cx, cy + r + 3);
+            // Rotating sweep arc
+            int sweepDeg = (int) ((pulseTheta % (2 * Math.PI)) * (180.0 / Math.PI));
+            g2.setColor(new Color(col.getRed(), col.getGreen(), col.getBlue(), 50));
+            g2.fillArc(cx - r + 1, cy - r + 1, (r - 1) * 2, (r - 1) * 2, sweepDeg, 55);
+            // Sweep line
+            g2.setColor(new Color(col.getRed(), col.getGreen(), col.getBlue(), 200));
+            g2.setStroke(new BasicStroke(1.8f));
+            double rad = Math.toRadians(sweepDeg);
+            g2.drawLine(cx, cy,
+                        cx + (int) ((r - 2) * Math.cos(rad)),
+                        cy - (int) ((r - 2) * Math.sin(rad)));
+            // Center dot
+            g2.setColor(new Color(col.getRed(), col.getGreen(), col.getBlue(), 230));
+            g2.fillOval(cx - 3, cy - 3, 6, 6);
+            g2.setStroke(new BasicStroke(1.0f));
         }
 
         String getStatusMessage() {
@@ -796,8 +825,15 @@ public class MainGUI extends JFrame {
             g2.drawRoundRect(1, 1, width - 2, height - 2, 14, 14);
             g2.setStroke(new BasicStroke(1.0f));
 
-            g2.setFont(new Font("SansSerif", Font.PLAIN, 28));
-            g2.drawString(getIconGlyph(), 16, height / 2 + 10);
+            // Draw icon: radar vector for idle, emoji otherwise
+            String glyph = getIconGlyph();
+            if (glyph == null) {
+                drawRadarIcon(g2, 30, height / 2, 19, themeColor);
+            } else {
+                g2.setFont(new Font("SansSerif", Font.PLAIN, 28));
+                g2.setColor(Color.WHITE);
+                g2.drawString(glyph, 12, height / 2 + 10);
+            }
 
             g2.setFont(new Font("SansSerif", Font.BOLD, 16));
             g2.setColor(themeColor);
@@ -939,16 +975,6 @@ public class MainGUI extends JFrame {
             repaint();
         }
 
-        void setText(String text) {
-            labelText = text;
-            repaint();
-        }
-
-        void setColors(Color top, Color bottom) {
-            colorTop = top;
-            colorBottom = bottom;
-            repaint();
-        }
 
         @Override
         protected void paintComponent(Graphics g) {

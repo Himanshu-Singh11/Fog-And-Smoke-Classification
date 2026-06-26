@@ -1,15 +1,21 @@
 import base64
+import logging
 import os
 import tempfile
 import threading
 import time
-
+import warnings
 import cv2
 from flask import Flask, jsonify, request
 from flask_cors import CORS
 import numpy as np
 from PIL import Image
 from transformers import pipeline
+
+# Suppress noisy warnings
+warnings.filterwarnings("ignore")
+os.environ["HF_HUB_DISABLE_IMPLICIT_TOKEN"] = "1"
+logging.getLogger("werkzeug").setLevel(logging.ERROR)
 
 app = Flask(__name__)
 CORS(app)
@@ -256,11 +262,6 @@ def predict_video():
         
     except Exception as err:
         return jsonify({'error': str(err)}), 500
-
-
-@app.route('/predict_webcam', methods=['POST'])
-def predict_webcam():
-    return jsonify({'error': 'Use live endpoints'})
 
 
 @app.route('/predict_cctv', methods=['POST'])
