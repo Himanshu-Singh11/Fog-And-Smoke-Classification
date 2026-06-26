@@ -9,7 +9,6 @@ public class APIClient {
     private static final String BASE_URL = "http://localhost:5001";
     private static final int MAX_WAIT_SECONDS = 60;
 
-    /** Returns true if the backend is reachable. */
     public static boolean isBackendReady() {
         try {
             URL url = URI.create(BASE_URL + "/ping").toURL();
@@ -23,14 +22,15 @@ public class APIClient {
         }
     }
 
-    /** Blocks until backend is up, or throws after MAX_WAIT_SECONDS. */
     private static void waitForBackend() throws Exception {
-        int waited = 0;
+        int secondsWaited = 0;
         while (!isBackendReady()) {
-            if (waited >= MAX_WAIT_SECONDS)
-                throw new Exception("Backend not reachable after " + MAX_WAIT_SECONDS + "s. Make sure app.py is running.");
+            if (secondsWaited >= MAX_WAIT_SECONDS) {
+                throw new Exception("Backend not reachable after " + MAX_WAIT_SECONDS
+                        + " seconds. Please verify that app.py is running.");
+            }
             Thread.sleep(1000);
-            waited++;
+            secondsWaited++;
         }
     }
 
@@ -68,7 +68,8 @@ public class APIClient {
             conn.setRequestProperty("Content-Length", "0");
             conn.getOutputStream().close();
             readResponse(conn);
-        } catch (Exception ignored) {}
+        } catch (Exception ignored) {
+        }
     }
 
     public static String getLiveWebcamFrame() throws Exception {
@@ -102,11 +103,16 @@ public class APIClient {
         conn.setReadTimeout(30000);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "application/json");
-        String json = "{\"url\":\"" + streamUrl.replace("\"", "\\\"") + "\"}";
-        byte[] body = json.getBytes("UTF-8");
-        conn.setRequestProperty("Content-Length", String.valueOf(body.length));
-        conn.getOutputStream().write(body);
-        conn.getOutputStream().close();
+
+        String escapedUrl = streamUrl.replace("\"", "\\\"");
+        String jsonPayload = "{\"url\":\"" + escapedUrl + "\"}";
+        byte[] requestBodyBytes = jsonPayload.getBytes("UTF-8");
+
+        conn.setRequestProperty("Content-Length", String.valueOf(requestBodyBytes.length));
+        try (OutputStream os = conn.getOutputStream()) {
+            os.write(requestBodyBytes);
+            os.flush();
+        }
         return readResponse(conn);
     }
 
@@ -123,15 +129,23 @@ public class APIClient {
         conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
 
         try (OutputStream outputStream = conn.getOutputStream();
-             PrintWriter writer = new PrintWriter(new OutputStreamWriter(outputStream, "UTF-8"), true)) {
+                PrintWriter writer = new PrintWriter(new OutputStreamWriter(outputStream, "UTF-8"), true)) {
+
             writer.append("--" + boundary).append("\r\n");
-            writer.append("Content-Disposition: form-data; name=\"" + fieldName + "\"; filename=\"" + file.getName() + "\"").append("\r\n");
+            writer.append(
+                    "Content-Disposition: form-data; name=\"" + fieldName + "\"; filename=\"" + file.getName() + "\"")
+                    .append("\r\n");
+
             String contentType = Files.probeContentType(file.toPath());
-            if (contentType == null) contentType = "application/octet-stream";
+            if (contentType == null) {
+                contentType = "application/octet-stream";
+            }
             writer.append("Content-Type: " + contentType).append("\r\n");
             writer.append("\r\n").flush();
+
             Files.copy(file.toPath(), outputStream);
             outputStream.flush();
+
             writer.append("\r\n").flush();
             writer.append("--" + boundary + "--").append("\r\n").flush();
         }
@@ -139,53 +153,76 @@ public class APIClient {
     }
 
     private static String readResponse(HttpURLConnection conn) throws Exception {
-        int code = conn.getResponseCode();
-        InputStream stream = (code == 200) ? conn.getInputStream() : conn.getErrorStream();
-        if (stream == null) throw new Exception("HTTP " + code + " with no response body");
-        BufferedReader in = new BufferedReader(new InputStreamReader(stream));
+        int responseCode = conn.getResponseCode();
+        InputStream stream = (responseCode == 200) ? conn.getInputStream() : conn.getErrorStream();
+        if (stream == null) {
+            throw new Exception("HTTP " + responseCode + " with no response body");
+        }
+
         StringBuilder sb = new StringBuilder();
-        String line;
-        while ((line = in.readLine()) != null) sb.append(line);
-        in.close();
-        if (code != 200) throw new Exception("HTTP " + code + ": " + sb.toString());
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream, "UTF-8"))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                sb.append(line);
+            }
+        }
+
+        if (responseCode != 200) {
+            throw new Exception("HTTP " + responseCode + ": " + sb.toString());
+        }
         return sb.toString();
     }
 
-    /** Parse "label" field from JSON string */
     public static String parseLabel(String json) {
-        int idx = json.lastIndexOf("\"label\":");
-        if (idx == -1) return "unknown";
-        int sq = json.indexOf("\"", idx + 8);
-        int eq = json.indexOf("\"", sq + 1);
-        if (sq == -1 || eq == -1) return "unknown";
-        return json.substring(sq + 1, eq);
+        int labelIndex = json.lastIndexOf("\"label\":");
+        if (labelIndex == -1) {
+            return "unknown";
+        }
+
+        int startQuote = json.indexOf("\"", labelIndex + 8);
+        int endQuote = json.indexOf("\"", startQuote + 1);
+        if (startQuote == -1 || endQuote == -1) {
+            return "unknown";
+        }
+        return json.substring(startQuote + 1, endQuote);
     }
 
-    /** Parse first "score" field from JSON string */
     public static double parseScore(String json) {
-        int idx = json.lastIndexOf("\"score\":");
-        if (idx == -1) return 0.0;
-        int start = idx + 8;
-        // find next comma or closing brace
-        int endComma = json.indexOf(",", start);
-        int endBrace = json.indexOf("}", start);
-        int end = endComma;
-        if (end == -1 || (endBrace != -1 && endBrace < end)) end = endBrace;
-        if (end == -1) return 0.0;
+        int scoreIndex = json.lastIndexOf("\"score\":");
+        if (scoreIndex == -1) {
+            return 0.0;
+        }
+
+        int startPos = scoreIndex + 8;
+        int nextComma = json.indexOf(",", startPos);
+        int nextBrace = json.indexOf("}", startPos);
+        int endPos = nextComma;
+
+        if (endPos == -1 || (nextBrace != -1 && nextBrace < endPos)) {
+            endPos = nextBrace;
+        }
+        if (endPos == -1) {
+            return 0.0;
+        }
+
         try {
-            return Double.parseDouble(json.substring(start, end).trim());
+            return Double.parseDouble(json.substring(startPos, endPos).trim());
         } catch (NumberFormatException e) {
             return 0.0;
         }
     }
 
-    /** Parse base64 snapshot if present */
     public static String parseSnapshot(String json) {
-        int idx = json.indexOf("\"snapshot\":\"");
-        if (idx == -1) return null;
-        int start = idx + 12;
-        int end = json.indexOf("\"", start);
-        if (end == -1) return null;
-        return json.substring(start, end);
+        int snapshotIndex = json.indexOf("\"snapshot\":\"");
+        if (snapshotIndex == -1) {
+            return null;
+        }
+
+        int startPos = snapshotIndex + 12;
+        int endPos = json.indexOf("\"", startPos);
+        if (endPos == -1) {
+            return null;
+        }
+        return json.substring(startPos, endPos);
     }
 }
